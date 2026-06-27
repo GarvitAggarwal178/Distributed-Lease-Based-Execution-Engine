@@ -1,0 +1,18 @@
+# prometheus.yml
+# Used when running the full docker-compose stack (uncomment lease-service
+# and prometheus services in docker-compose.yml).
+#
+# To use standalone (lease service running locally):
+#   prometheus --config.file=prometheus.yml
+
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: lease-service
+    static_configs:
+      - targets:
+          - host.docker.internal:2112  # when lease service runs on host, not in Docker
+          # - lease-service:2112        # when running fully in docker-compose
+    metrics_path: /metrics
