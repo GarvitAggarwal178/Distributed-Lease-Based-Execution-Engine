@@ -1,0 +1,99 @@
+syntax = "proto3";
+
+package lease.v1;
+
+option go_package = "github.com/garvit/lease-primitive/proto/leasepb";
+
+// LeaseService exposes exactly-once execution primitives over gRPC.
+// The four RPCs map 1:1 to the four functions in internal/lease/service.go —
+// the gRPC layer is purely a transport adapter; all logic stays in the core.
+service LeaseService {
+  // CheckAndHold atomically acquires a lease on an idempotency key.
+  // If acquired=true, the caller owns the hold and must call Settle or Cancel.
+  // If acquired=false, status tells the caller whether to wait (HELD) or
+  // return the cached result (SETTLED).
+  rpc CheckAndHold(CheckAndHoldRequest) returns (CheckAndHoldResponse);
+
+  // Settle marks an operation as completed. Writes to Postgres first, then
+  // updates the Redis cache. Idempotent: calling twice returns the same
+  // written=false on the second call.
+  rpc Settle(SettleRequest) returns (SettleResponse);
+
+  // Cancel releases a hold without settling. Safe to call even if the hold
+  // has already expired — returns OK in all non-error cases.
+  rpc Cancel(CancelRequest) returns (CancelResponse);
+
+  // GetStatus reads the current state of a key. Checks Redis cache first,
+  // then Postgres ground truth, then live hold state.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+}
+
+// ── Request / Response messages ───────────────────────────────────────────
+
+message CheckAndHoldRequest {
+  // idempotency_key identifies the logical operation. Must be stable across
+  // retries of the same operation.
+  string idempotency_key = 1;
+
+  // holder_id identifies this specific caller instance. Use the same value
+  // on retries of the same attempt; use a new value for a new attempt.
+  string holder_id = 2;
+
+  // ttl_seconds overrides the service default hold TTL. 0 = use default.
+  // Must be calibrated to >= p99 operation latency + safety margin.
+  int32 ttl_seconds = 3;
+}
+
+message CheckAndHoldResponse {
+  // acquired=true means this caller now owns the hold.
+  bool acquired = 1;
+
+  // status reflects the current state of the key.
+  KeyStatus status = 2;
+}
+
+message SettleRequest {
+  string idempotency_key = 1;
+  string holder_id = 2;
+
+  // result_json is the operation's output, serialized as JSON.
+  // Will be stored in Postgres and returned by future GetStatus calls.
+  bytes result_json = 3;
+}
+
+message SettleResponse {
+  // written=true if this call inserted a new row. false means the key was
+  // already settled (idempotent call, no error).
+  bool written = 1;
+}
+
+message CancelRequest {
+  string idempotency_key = 1;
+  string holder_id = 2;
+}
+
+message CancelResponse {
+  // No fields needed — success is indicated by the absence of a gRPC error.
+  // The specific cancel outcome (cancelled/not_held/already_settled) is
+  // intentionally not surfaced: callers shouldn't branch on it.
+}
+
+message GetStatusRequest {
+  string idempotency_key = 1;
+}
+
+message GetStatusResponse {
+  KeyStatus status = 1;
+
+  // result_json is populated when status=SETTLED. Empty otherwise.
+  bytes result_json = 2;
+}
+
+// KeyStatus mirrors lease.Status from the core package.
+enum KeyStatus {
+  KEY_STATUS_UNSPECIFIED = 0;
+  KEY_STATUS_FREE        = 1;
+  KEY_STATUS_HELD        = 2;
+  KEY_STATUS_SETTLED     = 3;
+  KEY_STATUS_CANCELLED   = 4;
+}
